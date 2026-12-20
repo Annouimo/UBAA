@@ -8,7 +8,8 @@ use crate::{
     domain::{
         ConnectionMode,
         spoc_classroom::{
-            ClassSummary, ClassroomCatalog, ClassroomSession, SlideTimeline, Transcript,
+            ClassSummary, ClassroomCatalog, ClassroomDayCoursePage, ClassroomSession,
+            SlideTimeline, Transcript,
         },
     },
     error::{ErrorCode, Result, UbaaError},
@@ -21,6 +22,7 @@ use url::Url;
 pub(super) const CLASS: &str = "classroom.msa.buaa.edu.cn";
 const YJ: &str = "yjapi.msa.buaa.edu.cn";
 pub(super) const RESOURCE: &str = "resource.msa.buaa.edu.cn";
+pub(super) const HZ_RESOURCE: &str = "hzresource.msa.buaa.edu.cn";
 #[track_caller]
 pub(super) fn changed(stage: &'static str, reason: &'static str) -> UbaaError {
     UbaaError::upstream_changed("课堂直录播上游协议变化").with_diagnostic(stage, reason)
@@ -84,7 +86,10 @@ pub(super) fn redirect(
     }
     Ok(url)
 }
-fn media_url(raw: &str, host: Option<&str>, mode: ConnectionMode) -> Option<String> {
+pub(super) fn trusted_media_host(host: &str) -> bool {
+    host == RESOURCE || host == HZ_RESOURCE
+}
+fn direct_media_url(raw: &str, mode: ConnectionMode) -> Option<Url> {
     let url = parse_media_url(raw)?;
     let direct = if url.host_str() == Some("d.buaa.edu.cn") {
         if mode != ConnectionMode::WebVpn || !origin(&url, "d.buaa.edu.cn") {
@@ -96,8 +101,17 @@ fn media_url(raw: &str, host: Option<&str>, mode: ConnectionMode) -> Option<Stri
     };
     (direct.scheme() == "https"
         && direct.port().is_none()
-        && host.is_none_or(|host| direct.host_str() == Some(host)))
-    .then(|| direct.into())
+        && direct.username().is_empty()
+        && direct.password().is_none())
+    .then_some(direct)
+}
+fn live_media_url(raw: &str, mode: ConnectionMode) -> Option<String> {
+    direct_media_url(raw, mode).map(Into::into)
+}
+fn trusted_media_url(raw: &str, mode: ConnectionMode) -> Option<String> {
+    direct_media_url(raw, mode)
+        .filter(|url| url.host_str().is_some_and(trusted_media_host))
+        .map(Into::into)
 }
 pub(super) fn parse_media_url(raw: &str) -> Option<Url> {
     if raw
@@ -142,6 +156,7 @@ pub(super) async fn isolated_get(
 }
 enum Api {
     Catalog,
+    DayList,
     Session,
     Transcript,
     Summary,
@@ -151,6 +166,7 @@ impl Api {
     fn stage(&self) -> &'static str {
         match self {
             Self::Catalog => "msa_catalog",
+            Self::DayList => "msa_day_list",
             Self::Session => "msa_session",
             Self::Transcript => "msa_transcript",
             Self::Summary => "msa_summary",
@@ -162,6 +178,9 @@ impl Api {
         match self {
             Self::Catalog => {
                 "https://yjapi.msa.buaa.edu.cn/courseapi/v3/multi-search/get-course-detail"
+            }
+            Self::DayList => {
+                "https://classroom.msa.buaa.edu.cn/courseapi/v2/course-live/search-live-course-list"
             }
             Self::Session => {
                 "https://classroom.msa.buaa.edu.cn/courseapi/v3/portal-home-setting/get-sub-info"
@@ -232,6 +251,59 @@ pub(crate) async fn catalog(runtime: &mut ClientRuntime, kcid: &str) -> Result<C
         .get(runtime, &[("course_id", &course), ("student", &username)])
         .await?;
     parse::catalog(&result["data"], &course)
+}
+pub(crate) async fn catalog_by_msa(
+    runtime: &mut ClientRuntime,
+    msa_course_id: &str,
+) -> Result<ClassroomCatalog> {
+    if !digits(msa_course_id) {
+        return Err(UbaaError::invalid_input("课堂课程标识无效"));
+    }
+    let result = Api::Catalog
+        .get(runtime, &[("course_id", msa_course_id)])
+        .await?;
+    parse::catalog(&result["data"], msa_course_id)
+}
+pub(crate) async fn day_courses(
+    runtime: &mut ClientRuntime,
+    date: &str,
+    page: u32,
+    per_page: u32,
+    title: Option<&str>,
+    teacher: Option<&str>,
+) -> Result<ClassroomDayCoursePage> {
+    if date.len() != 10
+        || date.as_bytes()[4] != b'-'
+        || date.as_bytes()[7] != b'-'
+        || !date
+            .bytes()
+            .enumerate()
+            .all(|(index, byte)| matches!(index, 4 | 7) || byte.is_ascii_digit())
+    {
+        return Err(UbaaError::invalid_input("日期格式应为 YYYY-MM-DD"));
+    }
+    if page == 0 || !(1..=100).contains(&per_page) {
+        return Err(UbaaError::invalid_input("分页参数超出范围"));
+    }
+    let page_text = page.to_string();
+    let per_page_text = per_page.to_string();
+    let mut pairs = vec![
+        ("search_time", date),
+        ("need_time_quantum", "1"),
+        ("unique_course", "1"),
+        ("with_sub_duration", "1"),
+        ("with_sub_data", "1"),
+        ("page", page_text.as_str()),
+        ("per_page", per_page_text.as_str()),
+    ];
+    if let Some(title) = title {
+        pairs.push(("like_title", title));
+    }
+    if let Some(teacher) = teacher {
+        pairs.push(("lecturer_name", teacher));
+    }
+    let result = Api::DayList.get(runtime, &pairs).await?;
+    parse::day_courses(&result, date, page, per_page)
 }
 pub(crate) async fn session(
     runtime: &mut ClientRuntime,

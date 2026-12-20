@@ -88,12 +88,19 @@ impl Drop for TempFileGuard {
 pub(crate) fn validate_slide_image_url(raw: &str) -> Result<Url> {
     let url = super::parse_media_url(raw)
         .ok_or_else(|| UbaaError::invalid_input("课堂 PPT 图片地址无效"))?;
-    if !super::origin(&url, super::RESOURCE) {
+    if !super::origin(&url, super::RESOURCE) && !super::origin(&url, super::HZ_RESOURCE) {
         return Err(UbaaError::invalid_input(
             "课堂 PPT 图片地址不在受信任主机范围内",
         ));
     }
     Ok(url)
+}
+fn trusted_slide_redirect_target(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.host_str().is_some_and(super::trusted_media_host)
 }
 
 fn validate_non_symlink_dir(path: &Path, message: &str) -> Result<()> {
@@ -117,13 +124,7 @@ fn build_slide_http_client() -> Result<reqwest::Client> {
         if attempt.previous().len() >= 3 {
             return attempt.error("重定向次数过多");
         }
-        let url = attempt.url();
-        if url.scheme() == "https"
-            && url.host_str() == Some(super::RESOURCE)
-            && url.port().is_none()
-            && url.username().is_empty()
-            && url.password().is_none()
-        {
+        if trusted_slide_redirect_target(attempt.url()) {
             attempt.follow()
         } else {
             attempt.error("拒绝跳转到非受信任地址")

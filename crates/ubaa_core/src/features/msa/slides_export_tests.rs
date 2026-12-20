@@ -123,15 +123,18 @@ fn dark_themed_content_slide() -> Vec<u8> {
 
 #[test]
 fn validates_slide_urls_and_rejects_untrusted_origins() {
-    assert!(
-        validate_slide_image_url(
-            "https://resource.msa.buaa.edu.cn/play/2//ai3/ppt/20261201/abc/1234.jpg"
-        )
-        .is_ok()
-    );
+    for good in [
+        "https://resource.msa.buaa.edu.cn/play/2//ai3/ppt/20261201/abc/1234.jpg",
+        "https://hzresource.msa.buaa.edu.cn/play/firm_files/teacher2024/Pic/2026-12-15/a.jpg",
+    ] {
+        assert!(validate_slide_image_url(good).is_ok(), "{good}");
+    }
     for bad in [
         "http://resource.msa.buaa.edu.cn/a.jpg",
+        "http://hzresource.msa.buaa.edu.cn/a.jpg",
         "https://evil.example/a.jpg",
+        "https://hzresource.msa.buaa.edu.cn.evil.example/a.jpg",
+        "https://sub.hzresource.msa.buaa.edu.cn/a.jpg",
         "https://resource.msa.buaa.edu.cn:8443/a.jpg",
         "https://user@resource.msa.buaa.edu.cn/a.jpg",
         "https://resource.msa.buaa.edu.cn/a\\b.jpg",
@@ -141,6 +144,20 @@ fn validates_slide_urls_and_rejects_untrusted_origins() {
             validate_slide_image_url(bad).unwrap_err().code,
             ErrorCode::InvalidInput
         );
+    }
+    assert!(trusted_slide_redirect_target(
+        &url::Url::parse("https://hzresource.msa.buaa.edu.cn/a.jpg").unwrap()
+    ));
+    assert!(trusted_slide_redirect_target(
+        &url::Url::parse("https://resource.msa.buaa.edu.cn/a.jpg").unwrap()
+    ));
+    for bad in [
+        "http://hzresource.msa.buaa.edu.cn/a.jpg",
+        "https://evil.example/a.jpg",
+        "https://hzresource.msa.buaa.edu.cn:8443/a.jpg",
+        "https://user@hzresource.msa.buaa.edu.cn/a.jpg",
+    ] {
+        assert!(!trusted_slide_redirect_target(&url::Url::parse(bad).unwrap()));
     }
 }
 

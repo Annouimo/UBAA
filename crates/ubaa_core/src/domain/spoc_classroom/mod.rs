@@ -31,6 +31,30 @@ pub struct ClassroomPeriod {
     pub status: ClassroomStatus,
     pub tencent_meeting: bool,
 }
+/// 按日期发现的单条课堂课次（来自课堂平台每日课程列表）。
+#[derive(Debug)]
+pub struct ClassroomDayCourse {
+    pub course_id: String,
+    pub sub_id: String,
+    pub title: String,
+    pub sub_title: String,
+    pub course_code: Option<String>,
+    pub lecturer: String,
+    pub room: String,
+    pub start_secs: i64,
+    pub end_secs: i64,
+    pub sub_status: String,
+    pub resource_guid: Option<String>,
+}
+/// 按日期与分页请求返回的课次页。
+#[derive(Debug)]
+pub struct ClassroomDayCoursePage {
+    pub date: String,
+    pub page: u32,
+    pub per_page: u32,
+    pub total: u64,
+    pub courses: Vec<ClassroomDayCourse>,
+}
 #[derive(Debug)]
 pub struct ClassroomSession {
     pub title: String,

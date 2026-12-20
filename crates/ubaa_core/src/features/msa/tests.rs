@@ -210,3 +210,87 @@ async fn 课堂登录期间撤销代次后不保存或发送新令牌() {
     assert_eq!(error.code, revoked.code);
     assert!(runtime.msa().credential().is_none());
 }
+
+#[test]
+fn 课堂每日列表解析分页空结果并拒绝缺少课次标识的条目() {
+    let body = json!({
+        "code": 0,
+        "total": "623",
+        "list": [{
+            "id": 1,
+            "name": "第一时段",
+            "list": [{
+                "course_id": "160098",
+                "sub_id": "6100038",
+                "title": "夹具课程",
+                "sub_title": "第15周星期2第1,2节",
+                "course_code": "B000000001",
+                "lecturer_name": "夹具教师",
+                "room_name": "夹具教室",
+                "start_at": "1797292800",
+                "end_at": "1797298500",
+                "sub_status": "6",
+                "sub_resource_guid": "42db3521b82a40f2aa18c3e6262093b4"
+            }]
+        }]
+    });
+    let page = parse::day_courses(&body, "2026-12-15", 1, 20).unwrap();
+    assert_eq!(page.date, "2026-12-15");
+    assert_eq!(page.page, 1);
+    assert_eq!(page.per_page, 20);
+    assert_eq!(page.total, 623);
+    assert_eq!(page.courses.len(), 1);
+    let course = &page.courses[0];
+    assert_eq!(course.course_id, "160098");
+    assert_eq!(course.sub_id, "6100038");
+    assert_eq!(course.lecturer, "夹具教师");
+    assert_eq!(course.sub_status, "6");
+    assert_eq!(
+        course.resource_guid.as_deref(),
+        Some("42db3521b82a40f2aa18c3e6262093b4")
+    );
+
+    let empty = json!({"code": 0, "total": "0", "list": []});
+    let empty = parse::day_courses(&empty, "2026-12-15", 2, 20).unwrap();
+    assert_eq!(empty.total, 0);
+    assert!(empty.courses.is_empty());
+
+    // 全局资源条目没有 MSA 课程与课次标识，不能当作课次。
+    for bad in [
+        json!({"code":0,"total":"1","list":[{"list":[{"course_id":"160098","title":"缺课次"}]}]}),
+        json!({"code":0,"total":"1","list":[{"list":[{"course_id":"160098","sub_id":"abc"}]}]}),
+        json!({"code":0,"total":"1","list":[{"id": 1}]}),
+        json!({"code":0,"total":"1","list":[{"name":"非课次资源"}]}),
+        json!({"code":0,"total":"1","list":[{"list":[{"course_id":"160098","sub_id":"6100038","title":"x","sub_title":"y","lecturer_name":"z","start_at":"1","end_at":"2","sub_status":"6","sub_resource_guid":"not-a-guid"}]}]}),
+        json!({"code":0,"total":"bad","list":[]}),
+    ] {
+        assert!(parse::day_courses(&bad, "2026-12-15", 1, 20).is_err());
+    }
+}
+
+#[test]
+fn hzresource仅在可信媒体范围内允许() {
+    let hz = format!("https://{HZ_RESOURCE}/12.jpg");
+    assert_eq!(
+        recording(&hz, ConnectionMode::Direct).unwrap().status,
+        ClassroomStatus::Replay
+    );
+    assert_eq!(
+        slides(&hz, &hz, ConnectionMode::Direct)
+            .unwrap()
+            .slides[0]
+            .image_url,
+        hz
+    );
+    for bad in [
+        format!("http://{HZ_RESOURCE}/12.jpg"),
+        format!("https://{HZ_RESOURCE}:8443/12.jpg"),
+        format!("https://user@{HZ_RESOURCE}/12.jpg"),
+        format!("https://{HZ_RESOURCE}.evil.example/12.jpg"),
+        format!("https://evil.example/12.jpg"),
+    ] {
+        assert!(recording(&bad, ConnectionMode::Direct).is_err(), "{bad}");
+        assert!(slides(&bad, &hz, ConnectionMode::Direct).is_err(), "{bad}");
+        assert!(slides(&hz, &bad, ConnectionMode::Direct).is_err(), "{bad}");
+    }
+}

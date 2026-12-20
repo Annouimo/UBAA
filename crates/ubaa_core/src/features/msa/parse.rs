@@ -1,8 +1,8 @@
-use super::{changed, digits, guid, media_url};
+use super::{changed, digits, guid, live_media_url, trusted_media_url};
 use crate::domain::spoc_classroom::{
-    ClassChapter, ClassQuestion, ClassSlide, ClassSummary, ClassroomCatalog, ClassroomPeriod,
-    ClassroomSession, ClassroomStatus, PlaybackKind, PlaybackSource, SlideTimeline, Transcript,
-    TranscriptSegment,
+    ClassChapter, ClassQuestion, ClassSlide, ClassSummary, ClassroomCatalog, ClassroomDayCourse,
+    ClassroomDayCoursePage, ClassroomPeriod, ClassroomSession, ClassroomStatus, PlaybackKind,
+    PlaybackSource, SlideTimeline, Transcript, TranscriptSegment,
 };
 use crate::{domain::ConnectionMode, error::Result};
 use serde_json::Value;
@@ -124,7 +124,7 @@ pub(super) fn session(data: &Value, mode: ConnectionMode) -> Result<ClassroomSes
         ] {
             if let Some(url) = data["live_url"][key]["m3u8"]
                 .as_str()
-                .and_then(|raw| media_url(raw, None, mode))
+                .and_then(|raw| live_media_url(raw, mode))
             {
                 sources.push(PlaybackSource {
                     kind,
@@ -148,7 +148,7 @@ pub(super) fn session(data: &Value, mode: ConnectionMode) -> Result<ClassroomSes
             };
             let Some(url) = row["preview_url"]
                 .as_str()
-                .and_then(|raw| media_url(raw, Some(super::RESOURCE), mode))
+                .and_then(|raw| trusted_media_url(raw, mode))
             else {
                 continue;
             };
@@ -168,7 +168,7 @@ pub(super) fn session(data: &Value, mode: ConnectionMode) -> Result<ClassroomSes
         if !sources
             .iter()
             .any(|source| source.kind == PlaybackKind::Teacher)
-            && let Some(url) = fallback.and_then(|raw| media_url(raw, Some(super::RESOURCE), mode))
+            && let Some(url) = fallback.and_then(|raw| trusted_media_url(raw, mode))
         {
             sources.push(PlaybackSource {
                 kind: PlaybackKind::Teacher,
@@ -193,6 +193,102 @@ pub(super) fn session(data: &Value, mode: ConnectionMode) -> Result<ClassroomSes
         end_secs: int(&data["end_at"], "session_end")?,
         status: state,
         sources,
+    })
+}
+fn id_text(value: &Value, reason: &'static str) -> Result<String> {
+    let text = match value {
+        Value::String(text) => text.clone(),
+        Value::Number(number) => number.to_string(),
+        _ => return Err(changed(STAGE, reason)),
+    };
+    if digits(&text) {
+        Ok(text)
+    } else {
+        Err(changed(STAGE, reason))
+    }
+}
+fn optional_text(value: &Value, reason: &'static str) -> Result<Option<String>> {
+    match value {
+        Value::Null => Ok(None),
+        Value::String(text) if text.is_empty() => Ok(None),
+        Value::String(text) => Ok(Some(text.clone())),
+        _ => Err(changed(STAGE, reason)),
+    }
+}
+fn status_scalar(value: &Value, reason: &'static str) -> Result<String> {
+    let raw = match value {
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => status_text(text).into(),
+        _ => return Err(changed(STAGE, reason)),
+    };
+    if raw == "invalid" {
+        return Err(changed(STAGE, reason));
+    }
+    Ok(raw)
+}
+pub(super) fn day_courses(
+    body: &Value,
+    date: &str,
+    page: u32,
+    per_page: u32,
+) -> Result<ClassroomDayCoursePage> {
+    if !body.is_object() {
+        return Err(changed(STAGE, "day_shape"));
+    }
+    let total = unsigned(&body["total"], "day_total")?;
+    let mut courses = Vec::new();
+    for slot in array(&body["list"], "day_list_shape")? {
+        let items: Vec<&Value> = if let Some(entries) = slot.get("list") {
+            array(entries, "day_slot_list_shape")?.iter().collect()
+        } else if slot.get("course_id").is_some() || slot.get("sub_id").is_some() {
+            vec![slot]
+        } else {
+            return Err(changed(STAGE, "day_slot_shape"));
+        };
+        for item in items {
+            if !item.is_object() {
+                return Err(changed(STAGE, "day_item_shape"));
+            }
+            let course_id = id_text(&item["course_id"], "day_course_id")?;
+            let sub_id = id_text(&item["sub_id"], "day_sub_id")?;
+            let title = string(&item["title"], "day_course_title")?;
+            let sub_title = string(&item["sub_title"], "day_sub_title")?;
+            let lecturer = match &item["lecturer_name"] {
+                Value::Null => string(&item["realname"], "day_lecturer")?,
+                _ => string(&item["lecturer_name"], "day_lecturer")?,
+            };
+            let room = match &item["room_name"] {
+                Value::Null => String::new(),
+                _ => string(&item["room_name"], "day_room")?,
+            };
+            let course_code = optional_text(&item["course_code"], "day_course_code")?;
+            let resource_guid = match &item["sub_resource_guid"] {
+                Value::Null => None,
+                Value::String(text) if text.is_empty() => None,
+                Value::String(text) if guid(text) => Some(text.clone()),
+                _ => return Err(changed(STAGE, "day_resource_guid")),
+            };
+            courses.push(ClassroomDayCourse {
+                course_id,
+                sub_id,
+                title,
+                sub_title,
+                course_code,
+                lecturer,
+                room,
+                start_secs: int(&item["start_at"], "day_start")?,
+                end_secs: int(&item["end_at"], "day_end")?,
+                sub_status: status_scalar(&item["sub_status"], "day_sub_status")?,
+                resource_guid,
+            });
+        }
+    }
+    Ok(ClassroomDayCoursePage {
+        date: date.into(),
+        page,
+        per_page,
+        total,
+        courses,
     })
 }
 fn millis(value: &Value) -> Result<u64> {
@@ -271,7 +367,7 @@ pub(super) fn slides(body: &Value, mode: ConnectionMode) -> Result<SlideTimeline
         let link = |key: &str, reason| {
             content[key]
                 .as_str()
-                .and_then(|value| media_url(value, Some(super::RESOURCE), mode))
+                .and_then(|value| trusted_media_url(value, mode))
                 .ok_or_else(|| changed(STAGE, reason))
         };
         let image_url = link("pptimgurl", "slide_image_untrusted")?;

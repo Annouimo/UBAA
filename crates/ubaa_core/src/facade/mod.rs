@@ -89,8 +89,9 @@ pub use types::{CallerPinned, Routed, RoutedError, RoutedResult};
 
 // 逐项列出宿主稳定合同，避免新增领域实现时被通配重导出意外纳入公共 API。
 pub use crate::domain::spoc_classroom::{
-    ClassChapter, ClassQuestion, ClassSlide, ClassSummary, ClassroomCatalog, ClassroomPeriod,
-    ClassroomSession, ClassroomSlideExportControl, ClassroomSlideExportItem,
+    ClassChapter, ClassQuestion, ClassSlide, ClassSummary, ClassroomCatalog, ClassroomDayCourse,
+    ClassroomDayCoursePage, ClassroomPeriod, ClassroomSession, ClassroomSlideExportControl,
+    ClassroomSlideExportItem,
     ClassroomSlideExportPhase, ClassroomSlideExportPlan, ClassroomSlideExportProgress,
     ClassroomSlidePdfReceipt, ClassroomStatus, PlaybackKind, PlaybackSource, SlideTimeline,
     Transcript, TranscriptSegment,
